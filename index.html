@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="theme-color" content="#2f4858">
+<title>찬양 연습실</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; background:#f6f4ef; color:#252a34; font-family:'Noto Sans KR',system-ui,sans-serif; }
+  .wrap { max-width:720px; margin:0 auto; padding:0 12px 60px; }
+  header { text-align:center; padding:18px 0 10px; }
+  header h1 { margin:0; font-size:24px; color:#2f4858; }
+  .player { position:sticky; top:0; z-index:5; background:#f6f4ef; padding:6px 0 10px; }
+  .screen { width:100%; max-width:480px; margin:0 auto; aspect-ratio:16/9; background:#1d232b; border-radius:12px; overflow:hidden;
+            display:flex; align-items:center; justify-content:center; color:#aab; font-size:14px; }
+  .screen iframe { width:100%; height:100%; border:0; }
+  #now { text-align:center; font-size:14px; margin:6px 0; min-height:20px; }
+  .controls { display:flex; gap:6px; justify-content:center; flex-wrap:wrap; }
+  button { font:inherit; font-size:14px; border:1px solid #cfc9bc; background:#fff; color:#252a34; border-radius:8px; padding:8px 12px; cursor:pointer; }
+  button.on, button.primary { background:#2f4858; border-color:#2f4858; color:#fff; }
+  button.del { color:#b3261e; border-color:#e3b6b2; padding:3px 9px; font-size:13px; }
+  button:disabled { opacity:.5; cursor:wait; }
+  .tabs { display:flex; gap:6px; margin:10px 0; }
+  .tabs button { flex:1; font-weight:700; padding:11px 4px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+  .card { background:#fff; border-radius:12px; padding:14px; margin-bottom:10px; box-shadow:0 1px 4px rgba(0,0,0,.08); }
+  .card h2 { margin:0 0 10px; font-size:17px; }
+  input { font:inherit; font-size:16px; width:100%; padding:9px 10px; margin-bottom:8px; border:1px solid #cfc9bc; border-radius:8px; }
+  .row { display:flex; gap:6px; }
+  .row input { margin:0; }
+  .row button { white-space:nowrap; }
+  ol { list-style:none; margin:0; padding:0; }
+  li { display:flex; gap:10px; padding:10px 0; border-top:1px solid #eee9df; }
+  li.playing { background:#fff6d8; }
+  li .play { align-self:center; }
+  .info { flex:1; min-width:0; }
+  .title { font-weight:700; margin-bottom:3px; }
+  .link { display:flex; align-items:center; gap:8px; }
+  .link a { font-size:12px; color:#4a6fa5; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .link button { flex:none; }
+  .empty { color:#888; font-size:14px; text-align:center; padding:14px 0; }
+  #msg { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); background:#252a34; color:#fff;
+         padding:10px 16px; border-radius:20px; font-size:14px; width:max-content; max-width:92%; display:none; z-index:10; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>🎵 찬양 연습실</h1></header>
+
+  <div class="player">
+    <div class="screen" id="screen">▶ 버튼을 누르면 재생됩니다</div>
+    <div id="now"></div>
+    <div class="controls">
+      <button id="prev">⏮ 이전</button>
+      <button id="next">다음 ⏭</button>
+      <button id="rep-one">🔂 한 곡 반복</button>
+      <button id="rep-all">🔁 전체 반복</button>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button data-tab="learn">익히는 곡</button>
+    <button data-tab="list">모음 재생</button>
+    <button data-tab="code">코드별 찬양</button>
+  </div>
+
+  <main id="main"><div class="empty">불러오는 중…</div></main>
+</div>
+<div id="msg"></div>
+
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+/* ★ 구글 스크립트 배포 후 나온 웹앱 주소(…/exec)를 따옴표 안에 넣으세요 */
+var API_URL = '';
+
+var memory = {};
+var CODES = ['A','B','C','D','E','F','G'];
+var data = { songs: [], lists: [] };
+var tab = 'learn', code = 'A', listId = '';
+var queue = [], index = -1, repeat = 'off', errors = 0;
+var player = null, ready = false, pending = null;
+
+function $(id) { return document.getElementById(id); }
+function el(tag, cls, text) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function toast(text) {
+  $('msg').textContent = text;
+  $('msg').style.display = 'block';
+  clearTimeout(toast.t);
+  toast.t = setTimeout(function () { $('msg').style.display = 'none'; }, 3500);
+}
+function call(name, arg, done, button) {
+  if (button) button.disabled = true;
+  function fail(text) {
+    if (button) button.disabled = false;
+    toast(text);
+  }
+  if (API_URL.indexOf('https://') !== 0) return fail('index.html에 구글 웹앱 주소를 넣어 주세요.');
+  var options = name === 'getData' ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: name, arg: arg, password: load('pw') })
+  };
+  fetch(API_URL, options)
+    .then(function (r) { return r.json(); })
+    .then(function (res) {
+      if (res.needPassword) {
+        var pw = prompt('추가·삭제 암호를 입력해 주세요.');
+        if (pw === null) return fail(res.error);
+        save('pw', pw);
+        return call(name, arg, done, button);
+      }
+      if (res.error) return fail(res.error);
+      data = res;
+      if (done) done(res);
+      syncQueue();
+      render();
+    })
+    .catch(function () { fail('연결에 실패했습니다. 웹앱 주소와 배포 설정을 확인해 주세요.'); });
+}
+function save(k, v) { try { localStorage.setItem(k, v); } catch (e) {} memory[k] = v; }
+function load(k) { try { return localStorage.getItem(k) || memory[k] || ''; } catch (e) { return memory[k] || ''; } }
+
+/* ── 재생 ── */
+function createPlayer(videoId) {
+  var f = document.createElement('iframe');
+  f.id = 'yt';
+  f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+  f.referrerPolicy = 'strict-origin-when-cross-origin';
+  f.allowFullscreen = true;
+  f.src = 'https://www.youtube.com/embed/' + videoId + '?enablejsapi=1&autoplay=1&playsinline=1&rel=0';
+  $('screen').textContent = '';
+  $('screen').appendChild(f);
+  connect();
+}
+function connect() {
+  if (!window.YT || !YT.Player) { setTimeout(connect, 300); return; }
+  player = new YT.Player('yt', { events: {
+    onReady: function () {
+      ready = true;
+      if (pending) { player.loadVideoById(pending); pending = null; }
+    },
+    onStateChange: function (e) {
+      if (e.data === YT.PlayerState.PLAYING) errors = 0;
+      if (e.data === YT.PlayerState.ENDED) ended();
+    },
+    onError: function () {
+      errors++;
+      toast('이 영상은 앱에서 재생할 수 없습니다. 링크를 눌러 유튜브에서 열어 주세요.');
+      if (errors < queue.length) setTimeout(function () { step(1); }, 2000);
+    }
+  }});
+}
+function playAt(i) {
+  index = i;
+  var song = queue[i];
+  if (!player && !$('yt')) createPlayer(song.videoId);
+  else if (ready) player.loadVideoById(song.videoId);
+  else pending = song.videoId;
+  showNow();
+  render();
+}
+function playQueue(songs, start) {
+  queue = songs.slice();
+  errors = 0;
+  playAt(start);
+}
+function step(d) {
+  if (!queue.length) return;
+  playAt((index + d + queue.length) % queue.length);
+}
+function ended() {
+  if (repeat === 'one') { player.seekTo(0, true); player.playVideo(); return; }
+  if (index + 1 < queue.length) playAt(index + 1);
+  else if (repeat === 'all' && queue.length) playAt(0);
+}
+function showNow() {
+  var s = queue[index];
+  $('now').textContent = s ? '♪ ' + s.title + (queue.length > 1 ? ' (' + (index + 1) + '/' + queue.length + ')' : '') : '';
+}
+function setRepeat(mode) {
+  repeat = mode;
+  $('rep-one').className = mode === 'one' ? 'on' : '';
+  $('rep-all').className = mode === 'all' ? 'on' : '';
+}
+/* 삭제한 곡은 재생 목록에서도 빼기 */
+function syncQueue() {
+  if (!queue.length) return;
+  var alive = {};
+  data.songs.forEach(function (s) { alive[s.id] = true; });
+  var current = queue[index];
+  var before = queue.slice(0, index).filter(function (s) { return alive[s.id]; }).length;
+  queue = queue.filter(function (s) { return alive[s.id]; });
+  if (current && alive[current.id]) { index = before; showNow(); return; }
+  index = before - 1;
+  if (ready) player.stopVideo();
+  pending = null;
+  $('now').textContent = '';
+}
+
+/* ── 화면 ── */
+function songsOf(section, group) {
+  return data.songs.filter(function (s) { return s.section === section && s.group === group; });
+}
+function addForm(section, group) {
+  var form = el('form', 'card');
+  var url = el('input'); url.placeholder = '유튜브 링크 붙여넣기'; url.required = true; url.inputMode = 'url';
+  var title = el('input'); title.placeholder = '곡 제목 (비워두면 영상 제목 자동 입력)';
+  var btn = el('button', 'primary', '➕ 추가하기');
+  form.append(url, title, btn);
+  form.onsubmit = function (e) {
+    e.preventDefault();
+    call('addSong', { section: section, group: group, url: url.value, title: title.value },
+         function () { toast('추가되었습니다'); }, btn);
+  };
+  return form;
+}
+function songList(songs, heading, single) {
+  var card = el('div', 'card');
+  card.appendChild(el('h2', '', heading + ' (' + songs.length + '곡)'));
+  if (!single && songs.length) {
+    var all = el('button', 'primary', '▶ 전체 재생');
+    all.onclick = function () { playQueue(songs, 0); };
+    var loop = el('button', '', '🔁 전체 반복 재생');
+    loop.onclick = function () { setRepeat('all'); playQueue(songs, 0); };
+    var bar = el('div', 'chips');
+    bar.append(all, loop);
+    card.appendChild(bar);
+  }
+  if (!songs.length) card.appendChild(el('div', 'empty', '아직 추가한 곡이 없습니다'));
+  var ol = el('ol');
+  songs.forEach(function (s, i) {
+    var li = el('li', queue[index] && queue[index].id === s.id ? 'playing' : '');
+    var play = el('button', 'play', '▶');
+    play.onclick = function () { single ? playQueue([s], 0) : playQueue(songs, i); };
+    var info = el('div', 'info');
+    var link = el('div', 'link');
+    var a = el('a', '', s.url); a.href = 'https://www.youtube.com/watch?v=' + s.videoId; a.target = '_blank'; a.rel = 'noopener';
+    var del = el('button', 'del', '삭제');
+    del.onclick = function () {
+      if (confirm('"' + s.title + '" 곡을 삭제할까요?')) call('deleteSong', s.id, null, del);
+    };
+    link.append(a, del);
+    info.append(el('div', 'title', s.title), link);
+    li.append(play, info);
+    ol.appendChild(li);
+  });
+  card.appendChild(ol);
+  return card;
+}
+function chips(items, selected, onPick) {
+  var box = el('div', 'chips');
+  items.forEach(function (it) {
+    var b = el('button', it.id === selected ? 'on' : '', it.name);
+    b.onclick = function () { onPick(it.id); render(); };
+    box.appendChild(b);
+  });
+  return box;
+}
+function render() {
+  document.querySelectorAll('.tabs button').forEach(function (b) {
+    b.className = b.dataset.tab === tab ? 'on' : '';
+  });
+  /* 입력 중이던 글자는 다시 그려도 유지 */
+  var main = $('main'), key = tab + '|' + code + '|' + listId;
+  var typed = main.dataset.key === key ? Array.from(main.querySelectorAll('input'), function (i) { return i.value; }) : null;
+  var count = main.querySelectorAll('li').length;
+  main.textContent = '';
+
+  if (tab === 'learn') {
+    main.append(addForm('learn', ''), songList(songsOf('learn', ''), '익히는 곡', true));
+  } else if (tab === 'code') {
+    main.appendChild(chips(CODES.map(function (c) { return { id: c, name: c + '코드' }; }), code,
+                           function (c) { code = c; }));
+    main.append(addForm('code', code), songList(songsOf('code', code), code + '코드 찬양'));
+  } else {
+    var form = el('form', 'card');
+    var row = el('div', 'row');
+    var name = el('input'); name.placeholder = '새 모음 제목 (예: 주일 2부 찬양)'; name.required = true;
+    var make = el('button', 'primary', '➕ 만들기');
+    row.append(name, make);
+    form.appendChild(row);
+    form.onsubmit = function (e) {
+      e.preventDefault();
+      call('addList', name.value, function (res) { listId = res.newListId; name.value = ''; }, make);
+    };
+    main.appendChild(form);
+    var current = data.lists.filter(function (l) { return l.id === listId; })[0] || data.lists[0];
+    listId = current ? current.id : '';
+    if (current) {
+      main.appendChild(chips(data.lists, listId, function (id) { listId = id; }));
+      main.append(addForm('list', listId), songList(songsOf('list', listId), current.name));
+      var remove = el('button', 'del', '이 모음 전체 삭제');
+      remove.onclick = function () {
+        if (confirm('"' + current.name + '" 모음과 안의 곡을 모두 삭제할까요?')) call('deleteList', current.id, null, remove);
+      };
+      main.appendChild(remove);
+    }
+  }
+
+  var newKey = tab + '|' + code + '|' + listId;
+  main.dataset.key = newKey;
+  /* 곡이 새로 추가된 경우에만 입력칸 비우기 */
+  if (typed && newKey === key && main.querySelectorAll('li').length <= count) {
+    main.querySelectorAll('input').forEach(function (i, n) { i.value = typed[n] || ''; });
+  }
+}
+
+document.querySelectorAll('.tabs button').forEach(function (b) {
+  b.onclick = function () { tab = b.dataset.tab; render(); };
+});
+$('prev').onclick = function () { step(-1); };
+$('next').onclick = function () { step(1); };
+$('rep-one').onclick = function () { setRepeat(repeat === 'one' ? 'off' : 'one'); };
+$('rep-all').onclick = function () { setRepeat(repeat === 'all' ? 'off' : 'all'); };
+
+call('getData');
+</script>
+</body>
+</html>
